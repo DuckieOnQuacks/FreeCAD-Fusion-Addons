@@ -2,7 +2,7 @@
 # Also loads fusion_appearance.py (Appearance menu: glass, rubber, plastics, metals, paints) and home_view.py
 # (Fusion-style home view: house button by the navigation cube, Set Current View as Home, Home key).
 # Installed as an add-on (Mod/FusionLook). To remove it, delete that folder. View > Ground Grid toggles it.
-import math
+import math, time
 import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtCore, QtWidgets
@@ -248,6 +248,66 @@ def _watch_layout():
         App.Console.PrintMessage('Fusion look: panel layout was stuck; repaired\n')
 
 
+# ---- a panel closed but its space stayed blank ----------------------------------------------------------------------
+# On the Mac, Qt sometimes does not re-lay the main window when a docked panel is closed: the panel goes, but its space
+# stays as an empty grey area that nothing can be done with. Every panel is watched; when one hides, its old space is
+# checked a moment later and the layout is un-stuck if nothing (no other panel, not the 3D view) has moved into it.
+_watched = set()
+_last_gap_fix = [0.0]
+
+
+def _covered(rect):
+    """True when the 3D view area or another docked, visible panel now covers most of rect."""
+    mw = Gui.getMainWindow()
+    others = [d.geometry() for d in mw.findChildren(QtWidgets.QDockWidget) if d.isVisible() and docked(d)]
+    if mw.centralWidget() is not None: others.append(mw.centralWidget().geometry())
+    need = rect.width() * rect.height() * 0.5
+    for o in others:
+        i = rect.intersected(o)
+        if i.width() > 0 and i.height() > 0 and i.width() * i.height() >= need: return True
+    return False
+
+
+def _check_gap(rect, tries=0):
+    try:
+        if QtWidgets.QApplication.mouseButtons() != QtCore.Qt.NoButton:      # a panel is being dragged: look again later
+            if tries < 10: QtCore.QTimer.singleShot(500, lambda: _check_gap(rect, tries + 1))
+            return
+        mw = Gui.getMainWindow()
+        if mw.isMinimized() or not mw.isVisible(): return
+        if not _covered(rect) and time.time() - _last_gap_fix[0] > 3:
+            _last_gap_fix[0] = time.time()
+            unfreeze()
+            App.Console.PrintMessage('Fusion look: a closed panel left a blank space; layout repaired\n')
+    except Exception as e:
+        App.Console.PrintWarning('Fusion look: blank-space check failed (%s)\n' % e)
+
+
+def _on_visibility(d, visible):
+    if visible: return
+    try:
+        mw = Gui.getMainWindow()
+        if mw.isMinimized() or not mw.isVisible() or not docked(d): return                                             # floating or overlay panels leave no gap
+        g = d.geometry()
+        if g.width() < 20 or g.height() < 20 or g.right() < 0 or g.bottom() < 0: return    # a background tab: no gap
+        QtCore.QTimer.singleShot(400, lambda r=QtCore.QRect(g): _check_gap(r))
+    except Exception:
+        pass
+
+
+def watch_panels():
+    """Hook every panel once (new panels too, as this runs from the timer)."""
+    for d in Gui.getMainWindow().findChildren(QtWidgets.QDockWidget):
+        key = id(d)
+        if key in _watched: continue
+        _watched.add(key)
+        try:
+            d.visibilityChanged.connect(lambda v, d=d: _on_visibility(d, v))
+            d.destroyed.connect(lambda *_, k=key: _watched.discard(k))
+        except Exception:
+            pass
+
+
 def reset_panels():
     """Panels menu > Reset Panel Layout: Models at the far left, then the Model tree with Joint Slider as a tab behind it."""
     mw = Gui.getMainWindow()
@@ -379,6 +439,8 @@ def _tick():
     except Exception: pass
     try:
         import home_view; home_view.attach_buttons(); home_view.take_home_key()
+    except Exception: pass
+    try: watch_panels()
     except Exception: pass
     return n
 
