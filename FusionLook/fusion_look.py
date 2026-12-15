@@ -1,5 +1,6 @@
 # Fusion-style look for FreeCAD's 3D view: draws a ground grid on the XY plane in every 3D view.
-# Also loads fusion_appearance.py (Appearance menu: glass, rubber, plastics, metals, paints).
+# Also loads fusion_appearance.py (Appearance menu: glass, rubber, plastics, metals, paints) and home_view.py
+# (Fusion-style home view: house button by the navigation cube, Set Current View as Home, Home key).
 # Installed as an add-on (Mod/FusionLook). To remove it, delete that folder. View > Ground Grid toggles it.
 import math
 import FreeCAD as App
@@ -376,6 +377,9 @@ def _tick():
     except Exception: pass
     try: _watch_layout()
     except Exception: pass
+    try:
+        import home_view; home_view.attach_buttons(); home_view.take_home_key()
+    except Exception: pass
     return n
 
 
@@ -397,6 +401,10 @@ def setup():
         import fusion_appearance; fusion_appearance.setup()
     except Exception as e:
         App.Console.PrintWarning('Fusion look: appearance presets not loaded (%s)\n' % e)
+    try:
+        import home_view; home_view.setup()
+    except Exception as e:
+        App.Console.PrintWarning('Fusion look: home view not loaded (%s)\n' % e)
     try:
         Gui.addCommand('FusionLook_ToggleGrid', _ToggleGrid())
         Gui.addWorkbenchManipulator(_Manipulator())
