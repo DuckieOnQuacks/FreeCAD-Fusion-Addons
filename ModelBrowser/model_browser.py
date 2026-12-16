@@ -115,12 +115,16 @@ class Panel(QtWidgets.QWidget):
 
     def refresh(self):
         root = self.folder()
+        # Remember which folders are open. Walked by hand, not with QTreeWidgetItemIterator: a Python-held iterator stays
+        # registered with the tree, and clear() below then touches it after its items are gone, which crashed FreeCAD
+        # (seen on the Mac whenever a save in the models folder made this list refresh).
         expanded = set()
-        it = QtWidgets.QTreeWidgetItemIterator(self.tree)
-        while it.value():
-            i = it.value()
+        stack = [self.tree.topLevelItem(k) for k in range(self.tree.topLevelItemCount())]
+        while stack:
+            i = stack.pop()
             if i.isExpanded() and i.data(0, ROLE + 1): expanded.add(i.data(0, ROLE + 1))
-            it += 1
+            stack.extend(i.child(k) for k in range(i.childCount()))
+        i = stack = None
         self.tree.clear()
         watched = self.watcher.directories() + self.watcher.files()
         if watched: self.watcher.removePaths(watched)
