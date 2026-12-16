@@ -86,6 +86,8 @@ class Panel(QtWidgets.QWidget):
             SC = getattr(QtGui, 'QShortcut', None) or QtWidgets.QShortcut
             for key in (QtCore.Qt.Key_Delete, QtCore.Qt.Key_Backspace):
                 sc = SC(QtGui.QKeySequence(key), self.tree); sc.setContext(QtCore.Qt.WidgetShortcut); sc.activated.connect(lambda: self.trashItem(None))
+            for key in (QtCore.Qt.Key_F2, QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):     # Return renames, as in Finder
+                sc = SC(QtGui.QKeySequence(key), self.tree); sc.setContext(QtCore.Qt.WidgetShortcut); sc.activated.connect(lambda: self.renameItem(None))
         except Exception:
             pass
         lay.addWidget(self.tree, 1)
@@ -286,6 +288,71 @@ class Panel(QtWidgets.QWidget):
         else: QtWidgets.QMessageBox.warning(self, 'Models', 'Could not move this file to the Trash:\n%s' % path)
         self.refresh()
 
+    @staticmethod
+    def _open_docs_in(path):
+        """Open FreeCAD documents whose file is path, or lies inside the folder path."""
+        found = []
+        for d in App.listDocuments().values():
+            try:
+                f = d.FileName
+                if not f or not os.path.exists(f): continue
+                if os.path.isdir(path):
+                    if os.path.realpath(f).startswith(os.path.realpath(path) + os.sep): found.append(d)
+                elif os.path.samefile(f, path): found.append(d)
+            except Exception:
+                pass
+        return found
+
+    def renameItem(self, item=None):
+        """Rename a model file or a folder (right-click > Rename..., Return or F2). An open model is closed and reopened."""
+        item = item or self.tree.currentItem()
+        if not item: return
+        path = item.data(0, ROLE) or item.data(0, ROLE + 1)
+        if not path or not os.path.exists(path): return
+        is_file = bool(item.data(0, ROLE))
+        old = os.path.splitext(os.path.basename(path))[0] if is_file else os.path.basename(path)
+        docs = self._open_docs_in(path)
+        unsaved = [d for d in docs if getattr(Gui.getDocument(d.Name), 'Modified', False)]
+        if unsaved:
+            QtWidgets.QMessageBox.information(self, 'Models', '"%s" has unsaved changes. Save it first, then rename.' % unsaved[0].Label)
+            return
+        new, ok = QtWidgets.QInputDialog.getText(self, 'Rename', 'New name:', QtWidgets.QLineEdit.Normal, old)
+        new = (new or '').strip()
+        if is_file and new.lower().endswith('.fcstd'): new = new[:-6].rstrip()
+        if not ok or not new or new == old: return
+        if '/' in new or ':' in new or new.startswith('.'):
+            QtWidgets.QMessageBox.warning(self, 'Models', 'A name cannot contain / or : or start with a dot.'); return
+        target = os.path.join(os.path.dirname(path), new + ('.FCStd' if is_file else ''))
+        if os.path.exists(target) and not (os.path.normcase(target) == os.path.normcase(path)):   # a case-only change is fine
+            QtWidgets.QMessageBox.warning(self, 'Models', 'There is already a %s named "%s" here.' % ('model' if is_file else 'folder', new)); return
+        moved, back = [], []                     # where each closed document's file ends up, and where it was
+        for d in docs:
+            try:
+                f = os.path.realpath(d.FileName)
+                back.append(f)
+                moved.append(target if is_file else os.path.join(target, os.path.relpath(f, os.path.realpath(path))))
+                App.closeDocument(d.Name)
+            except Exception:
+                pass
+        try:
+            os.rename(path, target)
+            ok = True
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, 'Models', 'Could not rename:\n%s\n\n%s' % (path, e))
+            ok = False
+        for f in (moved if ok else back):        # reopen what was open (at its new place if the rename worked)
+            try:
+                d = App.openDocument(f)
+                if ok and is_file: d.Label = new
+            except Exception as e:
+                App.Console.PrintWarning('Models: could not reopen %s (%s)\n' % (f, e))
+        if ok: self.status.setText('Renamed "%s" to "%s"' % (old, new))
+        else: target = None
+        self.refresh()
+        if target and is_file:        # keep the renamed model selected
+            for i in self.tree.findItems(new, QtCore.Qt.MatchStartsWith | QtCore.Qt.MatchRecursive):
+                if i.data(0, ROLE) == target: self.tree.setCurrentItem(i); break
+
     def toggleBridge(self):
         try:
             import claude_bridge
@@ -354,7 +421,10 @@ class Panel(QtWidgets.QWidget):
         path = item.data(0, ROLE) or item.data(0, ROLE + 1) if item else None
         if item and item.data(0, ROLE):
             m.addAction('Open', lambda: self.openItem(item))
+            m.addAction('Rename...', lambda: self.renameItem(item))
             m.addAction('Move to Trash...', lambda: self.trashItem(item))
+        elif path:
+            m.addAction('Rename folder...', lambda: self.renameItem(item))
         if path:
             m.addAction('Show in file manager', lambda: _reveal(path))
             m.addSeparator()
